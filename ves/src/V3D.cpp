@@ -74,8 +74,15 @@ namespace ves {
                 vertices.emplace_back(point);
 
         // Removing duplicates
+        // Sorted by z, then y, then x, so that only equal vertices can be equivalent and repetitions are always adjacent.
         std::sort(vertices.begin(), vertices.end(),
-            [](const auto& one, const auto& other){ return one[0] + 1e1 * one[1] + 1e2 * one[2] < other[0] + 1e1 * other[1] + 1e2 * other[2]; }
+            [](const auto& one, const auto& other){
+                if (one[2] != other[2])
+                    return one[2] < other[2];
+                if (one[1] != other[1])
+                    return one[1] < other[1];
+                return one[0] < other[0];
+            }
         );
         
         auto last = std::unique(vertices.begin(), vertices.end(), [](const auto& one, const auto& other){ return (one - other).norm() == 0.0; });

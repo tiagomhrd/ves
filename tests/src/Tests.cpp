@@ -675,6 +675,22 @@ TEST_CASE("3D Polynomial Endomorphism") {
 	}
 }
 
+TEST_CASE("3D Unique Vertices") {
+	// Boxes with sides that are powers of 10
+	const std::vector<Eigen::Vector3d> boxes{{10., 1., 1.}, {1., 10., 1.}, {10., 10., 1.}, {100., 1., 1.}};
+	const std::vector<std::vector<size_t>> FaceIndices{{0, 4, 7, 3}, {1, 2, 6, 5}, {0, 1, 5, 4}, {2, 3, 7, 6}, {0, 3, 2, 1}, {4, 5, 6, 7}};
+	for (const auto& sides : boxes) {
+		const double a = sides[0], b = sides[1], c = sides[2];
+		const std::vector<Eigen::Vector3d> Points{{0., 0., 0.}, {a, 0., 0.}, {a, b, 0.}, {0., b, 0.}, {0., 0., c}, {a, 0., c}, {a, b, c}, {0., b, c}};
+		std::vector<ves::V3D_Face> faces;
+		faces.reserve(FaceIndices.size());
+		for (const auto& indices : FaceIndices)
+			faces.emplace_back(ptp::Polygon3D::GetVertices(Points, indices), 1);
+		const ves::V3D VE({&faces[0], &faces[1], &faces[2], &faces[3], &faces[4], &faces[5]}, 1);
+		CHECK(VE.D().rows() == 8);
+	}
+}
+
 int main(int argc, char* argv[]) {
 	int result = Catch::Session().run(argc, argv);
 	return result;
