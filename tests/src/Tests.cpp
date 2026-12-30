@@ -525,9 +525,12 @@ const Mesh SoloDodecahedron(const int order = 1, const Eigen::Vector3d& translat
 }
 
 TEST_CASE("3D Polynomial Endomorphism") {
-	const int maxOrder = 3;
+	const int maxOrder = 5;
+	// The systems solved for the projectors become ill-conditioned as the order increases, more so for the tetrahedron.
+	const std::array<double, maxOrder + 1> tolerances{0., 1e-10, 1e-10, 1e-8, 1e-5, 1e-3};
 	std::stringstream ss;
 	for (int k = 1; k <= maxOrder; ++k){
+		const double tol = tolerances[k];
 		ss << "Cube k=" << k;
 		SECTION(ss.str()){
 			const Mesh m = SoloCube(k);
