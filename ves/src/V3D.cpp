@@ -373,7 +373,7 @@ namespace ves {
         if (m_Order == 1)
             B.row(0) = Eigen::VectorXd::Ones(ndof) / nv;
         else
-            B.block(0, nB, nuki, nuki) = Eigen::MatrixXd::Identity(nuki, nuki);
+            B(0, nB) = 1.0; // The average over the domain is the first internal DOF
         
         // Boundary integral
         for (size_t f{}; f < (size_t)nf; ++f) {

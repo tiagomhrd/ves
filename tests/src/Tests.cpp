@@ -515,7 +515,7 @@ const Mesh SoloDodecahedron(const int order = 1, const Eigen::Vector3d& translat
 }
 
 TEST_CASE("3D Polynomial Endomorphism") {
-	const int maxOrder = 2;
+	const int maxOrder = 3;
 	std::stringstream ss;
 	for (int k = 1; k <= maxOrder; ++k){
 		ss << "Cube k=" << k;
