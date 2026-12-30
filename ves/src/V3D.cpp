@@ -15,7 +15,8 @@ namespace ves {
     V3D::V3D(const std::vector<V3D_Face*>& faceElements,
             const int order,
             const std::vector<size_t>& invertedFaces,
-            const int maxMonomialOrder)
+            const int maxMonomialOrder,
+            const ElementOptions& options)
         : m_Order{order}, 
           m_FaceElements{faceElements}, 
           m_Vertices{ComputeVertices()}, 
@@ -24,6 +25,8 @@ namespace ves {
           m_EdgeNodes{ComputeEdges()},
           m_InvDiameter{ComputeInvDiameter()},
           m_Centroid{ComputeCentroid()},
+          m_Options{options},
+          m_BasisTransform{ComputeBasisTransform(m_Vertices, m_Faces, m_Centroid, options.basis)},
           m_SMIntegrals{ScaledMonomialIntegrals(std::max(maxMonomialOrder, 2 * m_Order))},
           m_PiGrad{ComputePiGrad()},
           m_Pi0{ComputePi0()}
@@ -128,6 +131,21 @@ namespace ves {
         return m_InvDiameter;
     }
 
+    const Eigen::Matrix3d V3D::BasisTransform() const
+    {
+        return m_BasisTransform;
+    }
+
+    const Eigen::MatrixXd V3D::MomentFactor() const
+    {
+        const int nInner = mnl::PSpace3D::SpaceDim(m_Order - 2);
+        Eigen::MatrixXd mass(nInner, nInner);
+        for (int alpha = 0; alpha < nInner; ++alpha)
+            for (int beta = 0; beta < nInner; ++beta)
+                mass(alpha, beta) = SMIntegral(mnl::PSpace3D::Product(alpha, beta));
+        return ComputeMomentFactor(mass, m_Options.moments);
+    }
+
     const Eigen::MatrixXd V3D::D() const
     {
         return D_Impl();
@@ -207,7 +225,7 @@ namespace ves {
 
     const Eigen::Vector3d V3D::ScaledCoord(const Eigen::Vector3d &pos) const
     {
-        return m_InvDiameter * (pos - m_Centroid);
+        return m_BasisTransform * (pos - m_Centroid);
     }
 
     const std::vector<double> V3D::ScaledMonomialIntegrals(const int maxOrder) const
@@ -222,7 +240,7 @@ namespace ves {
         std::vector<double> Integrals = ptp::Polyhedron::MonomialIntegrals(scaledVertices, m_Faces, maxOrder);
         
         // Adjust jacobian
-        const double jacobian = _pow(ptp::Polyhedron::Diameter(m_Vertices), 3);
+        const double jacobian = 1. / m_BasisTransform.determinant();
         std::transform(Integrals.begin(), Integrals.end(), Integrals.begin(), [&jacobian](double integral){ return integral * jacobian; });
         return Integrals;
     }
@@ -280,10 +298,11 @@ namespace ves {
         for (const auto& f : m_FaceElements) {
             for (int beta{}; beta < nInnerFace; ++beta) {
                 for (int alpha = 0; alpha < nk; ++alpha) {
-                    D(i, alpha) = f->MonomialMoment(beta, alpha, m_Centroid, m_InvDiameter);
+                    D(i, alpha) = f->MonomialMoment(beta, alpha, m_Centroid, m_BasisTransform);
                 }
                 ++i;
             }
+            f->MomentFactor().triangularView<Eigen::Lower>().solveInPlace(D.middleRows(i - nInnerFace, nInnerFace));
         }
 
         // Volume DOFs
@@ -294,6 +313,7 @@ namespace ves {
             }
             ++i;
         }
+        MomentFactor().triangularView<Eigen::Lower>().solveInPlace(D.bottomRows(volDofs));
         
         return D;
     }
@@ -302,24 +322,27 @@ namespace ves {
     {
         const int nuk = mnl::PSpace3D::SpaceDim(m_Order);
         Eigen::MatrixXd GGT = Eigen::MatrixXd::Zero(nuk, nuk);
-        for (int r = 1; r < nuk; ++r) {
-            for (int c = 1; c < nuk; ++c) {
-                for (int x = 0; x < 3; ++x) {
-                    const int rexpx = mnl::PSpace3D::Exponent(r, x);
-                    const int cexpx = mnl::PSpace3D::Exponent(c, x);
-                    
-                    // The remaining code is skippable if any of the monomials does not include the current variable.
-                    if (rexpx * cexpx == 0)
+        // Products of the gradients, in terms of the ones in scaled coordinates
+        const Eigen::Matrix3d metric = m_BasisTransform * m_BasisTransform.transpose();
+        for (int i = 0; i < 3; ++i) {
+            for (int j = 0; j < 3; ++j) {
+                if (metric(i, j) == 0.0) // No cross terms for scaled monomials
+                    continue;
+                for (int r = 1; r < nuk; ++r) {
+                    const int rexp = mnl::PSpace3D::Exponent(r, i);
+                    if (rexp == 0)
                         continue;
-
-                    const int rdx = mnl::PSpace3D::D(r, x);
-                    const int cdx = mnl::PSpace3D::D(c, x);
-                    GGT(r,c) += rexpx * cexpx * m_SMIntegrals[mnl::PSpace3D::Product(rdx, cdx)];
+                    const int rd = mnl::PSpace3D::D(r, i);
+                    for (int c = 1; c < nuk; ++c) {
+                        const int cexp = mnl::PSpace3D::Exponent(c, j);
+                        if (cexp == 0)
+                            continue;
+                        GGT(r, c) += metric(i, j) * rexp * cexp * m_SMIntegrals[mnl::PSpace3D::Product(rd, mnl::PSpace3D::D(c, j))];
+                    }
                 }
             }
         }
-        // Apply 1/h^2 factor.
-        return GGT * m_InvDiameter * m_InvDiameter;
+        return GGT;
     }
 
     const Eigen::MatrixXd V3D::GGrad_Impl() const
@@ -389,9 +412,10 @@ namespace ves {
             // j - being the local index (face)
 
             const auto& face = *m_FaceElements[f];
-            const auto BF = face.B0(m_Centroid, m_InvDiameter);
+            const auto BF = face.B0(m_Centroid, m_BasisTransform);
             const bool inverted = std::find(m_InvertedFaces.cbegin(), m_InvertedFaces.cend(), f) != m_InvertedFaces.cend();
-            const Eigen::Vector3d normal = (inverted ? -1. : 1.) * face.Normal();
+            // The gradients below are in scaled coordinates
+            const Eigen::Vector3d normal = m_BasisTransform * ((inverted ? -1. : 1.) * face.Normal());
 
             // The DOFs in BF follow the vertex order of the face element, which is the opposite of the one in m_Faces for inverted faces.
             auto faceIndices = m_Faces[f];
@@ -401,12 +425,12 @@ namespace ves {
             const int nBF = m_Order * (int)nvF;
             const int ndofF = nBF + nki;
 
-            constexpr double tol = 1e-8;
+            const double tol = 1e-8 * normal.norm();
             for (int k{}; k < 3; ++k) { // Direction
                 if (abs(normal[k]) < tol) continue;
                 for (int alpha = 1; alpha < nuk; ++alpha) {
                     if (muD(alpha, k) == -1) continue; // Derivative is 0
-                    const double aux = normal[k] * muExp(alpha, k) * m_InvDiameter;
+                    const double aux = normal[k] * muExp(alpha, k);
 
                     // Face-Internal DOFs
                     for (int j = 0; j < nki; ++j)
@@ -429,13 +453,19 @@ namespace ves {
         }
 
         // Domain integral
-        const double cst = Volume() * m_InvDiameter * m_InvDiameter;
-        for (int alpha{}; alpha < nuki; ++alpha) {
-            for (int k{}; k < 3; ++k) {
-                const int beta = mnl::PSpace3D::AD(mnl::PSpace3D::AD(alpha, k), k);
-                const int exp = mnl::PSpace3D::Exponent(alpha, k);
-                const double c = double((exp + 1) * (exp + 2));
-                B(beta, nB + alpha) -= cst * c;
+        const double volume = Volume();
+        const Eigen::Matrix3d metric = m_BasisTransform * m_BasisTransform.transpose();
+        const Eigen::MatrixXd momentFactor = MomentFactor();
+        for (int i = 0; i < 3; ++i) {
+            for (int j = 0; j < 3; ++j) {
+                if (metric(i, j) == 0.0) // No mixed derivatives for scaled monomials
+                    continue;
+                for (int alpha{}; alpha < nuki; ++alpha) {
+                    const int dBeta = mnl::PSpace3D::AD(alpha, i),
+                              beta = mnl::PSpace3D::AD(dBeta, j);
+                    const double c = volume * metric(i, j) * mnl::PSpace3D::Exponent(beta, j) * mnl::PSpace3D::Exponent(dBeta, i);
+                    B.row(beta).tail(nuki) -= c * momentFactor.row(alpha);
+                }
             }
         }
 
@@ -471,7 +501,7 @@ namespace ves {
 
         Eigen::MatrixXd B0 = Eigen::MatrixXd::Zero(nuk, ndof);
         // Internal DOFs contribution
-        B0.block(0, nB, nuki, nuki) = Eigen::MatrixXd::Identity(nuki, nuki) * volume;
+        B0.block(0, nB, nuki, nuki) = MomentFactor() * volume;
         B0.block(nuki, 0, nukiq, ndof) = PI * m_PiGrad;
 
         return B0;
@@ -497,8 +527,8 @@ namespace ves {
         return (end > start ? innerPos : m_Order - 2 - innerPos) * pow(key, 2) + (end > start ? start : end) * key + (end > start ? end : start);
     }
 
-    V3D_Face::V3D_Face(const std::vector<Eigen::Vector3d> &vertices, const int order)
-        : m_Order(order), m_Vertices(vertices), m_Centroid(ComputeCentroid()), m_ChangeBasis(ComputeChangeBasis()), m_LocalSpace(LocalVertices(), m_Order)
+    V3D_Face::V3D_Face(const std::vector<Eigen::Vector3d> &vertices, const int order, const ElementOptions& options)
+        : m_Order(order), m_Vertices(vertices), m_Centroid(ComputeCentroid()), m_ChangeBasis(ComputeChangeBasis()), m_LocalSpace(LocalVertices(), m_Order, -1, options)
     {
     }
 
@@ -512,7 +542,12 @@ namespace ves {
         return ptp::Polygon3D::Normal(m_Vertices);
     }
 
-    const double V3D_Face::MonomialMoment(const int beta2D, const int alpha3D, const Eigen::Vector3d &polyhedronCentroid, const double polyhedronInvDiameter) const
+    const Eigen::MatrixXd V3D_Face::MomentFactor() const
+    {
+        return m_LocalSpace.MomentFactor();
+    }
+
+    const double V3D_Face::MonomialMoment(const int beta2D, const int alpha3D, const Eigen::Vector3d &polyhedronCentroid, const Eigen::Matrix3d &polyhedronTransform) const
     {
         const auto triangulation = ptp::Polygon2D::Triangulation(LocalVertices());
         const double area = m_LocalSpace.SMIntegral(0);
@@ -533,7 +568,7 @@ namespace ves {
                               xi2 = 1. - xi0 - xi1,
                             & w = qData[2];
                 const Eigen::Vector3d qPos = xi0 * triangle[0] + xi1 * triangle[1] + xi2 * triangle[2];
-                const double muAlpha = SM3D(alpha3D, qPos, polyhedronCentroid, polyhedronInvDiameter);
+                const double muAlpha = SM3D(alpha3D, qPos, polyhedronCentroid, polyhedronTransform);
                 const double mBeta = m_LocalSpace.SM(beta2D, LocalCoordinate(qPos));
                 moment += muAlpha * mBeta * w * triArea;
             }
@@ -542,7 +577,7 @@ namespace ves {
         return moment;
     }
 
-    const double V3D_Face::SM3D(int alpha, const Eigen::Vector3d &pos, const Eigen::Vector3d &polyhedronCentroid, const double polyhedronInvDiameter) const
+    const double V3D_Face::SM3D(int alpha, const Eigen::Vector3d &pos, const Eigen::Vector3d &polyhedronCentroid, const Eigen::Matrix3d &polyhedronTransform) const
     {
         if (alpha == -1)
             return 0.0;
@@ -551,13 +586,13 @@ namespace ves {
         if (alpha == 0)
             return SM;
 
-        const auto scaledCoord = (pos - polyhedronCentroid) * polyhedronInvDiameter;
+        const Eigen::Vector3d scaledCoord = polyhedronTransform * (pos - polyhedronCentroid);
         for (int x = 0; x < 3; ++x)
             SM *= pow(scaledCoord(x), mnl::PSpace3D::Exponent(alpha, x));
         return SM;
     }
 
-    const Eigen::MatrixXd V3D_Face::DM(const Eigen::Vector3d &polyhedronCentroid, const double polyhedronInvDiameter) const
+    const Eigen::MatrixXd V3D_Face::DM(const Eigen::Vector3d &polyhedronCentroid, const Eigen::Matrix3d &polyhedronTransform) const
     {
         const int nv = m_Vertices.size();
         const int nB = nv * m_Order;
@@ -573,7 +608,7 @@ namespace ves {
             const Eigen::Vector3d& start = m_Vertices[(size_t) v];
             // Vertex DOFs
             for (int alpha = 0; alpha < nukgrad; ++alpha) {
-                DF(v, alpha) = SM3D(alpha, start, polyhedronCentroid, polyhedronInvDiameter);
+                DF(v, alpha) = SM3D(alpha, start, polyhedronCentroid, polyhedronTransform);
             }
         }
         
@@ -596,7 +631,7 @@ namespace ves {
                 const double& xi = edgePoints[e];
                 edgePoint = (1. - xi) * start + xi * end;
                 for (int alpha = 0; alpha < nukgrad; ++alpha) {
-                    DF(index, alpha) = SM3D(alpha, edgePoint, polyhedronCentroid, polyhedronInvDiameter);
+                    DF(index, alpha) = SM3D(alpha, edgePoint, polyhedronCentroid, polyhedronTransform);
                 }
             }
         }
@@ -625,7 +660,7 @@ namespace ves {
                                     & w   = qData[2];
                         const Eigen::Vector3d qPos = xi0 * triangle[0] + xi1 * triangle[1] + xi2 * triangle[2];
                         for (int alpha = startAlpha; alpha < maxAlpha; ++alpha) {
-                            const double muAlpha = SM3D(alpha, qPos, polyhedronCentroid, polyhedronInvDiameter);
+                            const double muAlpha = SM3D(alpha, qPos, polyhedronCentroid, polyhedronTransform);
                             for (int beta = startBeta; beta < maxBeta; ++beta) {
                                 const double mBeta = m_LocalSpace.SM(beta, LocalCoordinate(qPos));
                                 DF(nB + beta, alpha) += muAlpha * mBeta * w * triArea;
@@ -636,10 +671,11 @@ namespace ves {
             }
         }
         DF.block(nB, 0, nki, nukgrad) /= area;
+        MomentFactor().triangularView<Eigen::Lower>().solveInPlace(DF.bottomRows(nki));
         return DF;
     }
 
-    const Eigen::MatrixXd V3D_Face::B0(const Eigen::Vector3d &polyhedronCentroid, const double polyhedronInvDiameter) const
+    const Eigen::MatrixXd V3D_Face::B0(const Eigen::Vector3d &polyhedronCentroid, const Eigen::Matrix3d &polyhedronTransform) const
     {
         const int nB = m_Order * m_Vertices.size();
         const int nk = mnl::PSpace2D::SpaceDim(m_Order);
@@ -657,11 +693,11 @@ namespace ves {
         const Eigen::MatrixXd Pi0 = m_LocalSpace.Pi0();
         // DM(i, \alpha) = DOF_i(\mu_\alpha).
         // MF(\beta,\alpha) - m_\beta component of \mu_\alpha.
-        const Eigen::MatrixXd MF = Pi0.block(0, 0, nkgrad, ndof) * DM(polyhedronCentroid, polyhedronInvDiameter);
+        const Eigen::MatrixXd MF = Pi0.block(0, 0, nkgrad, ndof) * DM(polyhedronCentroid, polyhedronTransform);
 
         // Contribution of monomials associated with internal DOFs
         const double area = m_LocalSpace.SMIntegral(0);
-        BF.block(0, nB, nukgrad, nki) += area * MF.block(0, 0, nki, nukgrad).transpose();
+        BF.block(0, nB, nukgrad, nki) += area * MF.block(0, 0, nki, nukgrad).transpose() * MomentFactor();
 
         Eigen::MatrixXd ProductIntegrals = Eigen::MatrixXd::Zero(nkiq, nk);
         for (int beta = nki; beta < nkgrad; ++beta)
@@ -671,6 +707,21 @@ namespace ves {
         BF.block(nuki, 0, nukiq, ndof) += MF.block(nki, nuki, nkiq, nukiq).transpose() * ProductIntegrals * Pi0;
 
         return BF;
+    }
+
+    const double V3D_Face::MonomialMoment(const int beta2D, const int alpha3D, const Eigen::Vector3d &polyhedronCentroid, const double polyhedronInvDiameter) const
+    {
+        return MonomialMoment(beta2D, alpha3D, polyhedronCentroid, Eigen::Matrix3d(Eigen::Matrix3d::Identity() * polyhedronInvDiameter));
+    }
+
+    const Eigen::MatrixXd V3D_Face::DM(const Eigen::Vector3d &polyhedronCentroid, const double polyhedronInvDiameter) const
+    {
+        return DM(polyhedronCentroid, Eigen::Matrix3d(Eigen::Matrix3d::Identity() * polyhedronInvDiameter));
+    }
+
+    const Eigen::MatrixXd V3D_Face::B0(const Eigen::Vector3d &polyhedronCentroid, const double polyhedronInvDiameter) const
+    {
+        return B0(polyhedronCentroid, Eigen::Matrix3d(Eigen::Matrix3d::Identity() * polyhedronInvDiameter));
     }
 
     const std::vector<Eigen::Vector2d> V3D_Face::LocalVertices() const

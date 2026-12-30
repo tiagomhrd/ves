@@ -4,6 +4,7 @@ project(ves)
 
 add_library(${PROJECT_NAME} STATIC
 ${CMAKE_CURRENT_SOURCE_DIR}/src/ves.h 
+${CMAKE_CURRENT_SOURCE_DIR}/src/ElementOptions.h 
 ${CMAKE_CURRENT_SOURCE_DIR}/src/ves_internal.h 
 ${CMAKE_CURRENT_SOURCE_DIR}/src/ves_internal.cpp 
 ${CMAKE_CURRENT_SOURCE_DIR}/src/V2D.h 

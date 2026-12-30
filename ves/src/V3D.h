@@ -16,18 +16,27 @@ namespace ves {
     polyhedron                  - Vector of vertices and faces defining the polyhedron
     order                       - Order of the element
     (optional) maxMonomialOrder - Order up to which integrals of Scaled Monomials are computed
+    (optional) options          - Polynomial basis and internal moments of the polyhedron (see ElementOptions.h).
+                                  The ones of each face are chosen in V3D_Face, and flat or elongated elements need them in both.
     */
     class V3D {
     public:
         V3D(const std::vector<V3D_Face*>& faceElements,
             const int order,
             const std::vector<size_t>& invertedFaces = {},
-            const int maxMonomialOrder = -1);
+            const int maxMonomialOrder = -1,
+            const ElementOptions& options = {});
 
         // Auxiliar geometry functions
         const double            Volume() const;
         const Eigen::Vector3d   Centroid() const;
         const double            InverseDiameter() const;
+
+        // Matrix A of the scaled coordinates A * (x - centroid), i.e., the gradient of a monomial is A^T times its gradient in scaled coordinates.
+        const Eigen::Matrix3d   BasisTransform() const;
+        // Lower triangular L such that (monomial moments) = L * (internal DOFs), for the DOFs inside the polyhedron.
+        // It is the identity unless the moments are orthonormal. The one of each face is V3D_Face::MomentFactor.
+        const Eigen::MatrixXd   MomentFactor() const;
 
         // Main VEM structures for this formulation
         const Eigen::MatrixXd   D() const;
@@ -87,6 +96,8 @@ namespace ves {
         // Scaled monomial related storage
         const double m_InvDiameter;
         const Eigen::Vector3d m_Centroid;
+        const ElementOptions m_Options;
+        const Eigen::Matrix3d m_BasisTransform;
         const std::vector<double> m_SMIntegrals;
 
         // Projector storage
@@ -102,26 +113,36 @@ namespace ves {
      The constructor takes:
      vertices    - Vector of counter-clockwise ordered vertices defining the face
      order       - Order of the face
+     (optional) options - Polynomial basis and internal moments of the face (see ElementOptions.h)
     */
     class V3D_Face {
     public:
-        V3D_Face(const std::vector<Eigen::Vector3d>& vertices, const int order);
+        V3D_Face(const std::vector<Eigen::Vector3d>& vertices, const int order, const ElementOptions& options = {});
 
         const std::vector<Eigen::Vector3d>& Vertices() const;
         const Eigen::Vector3d Normal() const;
 
+        // Lower triangular L such that (monomial moments) = L * (internal DOFs). It is the identity unless the moments are orthonormal.
+        const Eigen::MatrixXd MomentFactor() const;
+
+        // The functions below take the matrix of the scaled coordinates of the polyhedron, V3D::BasisTransform().
+        // The ones that take its inverse diameter are only valid for scaled monomials.
+
         // Required for face DOFs in D
+        const double MonomialMoment(const int beta2D, const int alpha3D, const Eigen::Vector3d& polyhedronCentroid, const Eigen::Matrix3d& polyhedronTransform) const;
         const double MonomialMoment(const int beta2D, const int alpha3D, const Eigen::Vector3d& polyhedronCentroid, const double polyhedronInvDiameter) const;
 
         /* 
             B0(alpha, i) = \int_F{\mu_\alpha\phi_i d\sigma}
             * \mu_\alpha    Scaled monomial of index alpha of the polyhedron the current object is a face of.
             * \phi_i        Ansatz function of index i of the face.
-            * polyhedronCentroid and polyhedronInvDiameter are required to compute \mu_\alpha
+            * polyhedronCentroid and polyhedronTransform are required to compute \mu_\alpha
             
             This assumes \alpha < dim P_{m_Order - 1}.
         */
+        const Eigen::MatrixXd B0(const Eigen::Vector3d& polyhedronCentroid, const Eigen::Matrix3d& polyhedronTransform) const;
         const Eigen::MatrixXd B0(const Eigen::Vector3d& polyhedronCentroid, const double polyhedronInvDiameter) const;
+        const Eigen::MatrixXd DM(const Eigen::Vector3d& polyhedronCentroid, const Eigen::Matrix3d& polyhedronTransform) const;
         const Eigen::MatrixXd DM(const Eigen::Vector3d& polyhedronCentroid, const double polyhedronInvDiameter) const;
 
     protected:
@@ -132,7 +153,7 @@ namespace ves {
         const Eigen::Vector2d LocalCoordinate(const Eigen::Vector3d& globalCoord) const;
 
         // Computation
-        const double SM3D(int alpha, const Eigen::Vector3d& pos, const Eigen::Vector3d& polyhedronCentroid, const double polyhedronInvDiameter) const;
+        const double SM3D(int alpha, const Eigen::Vector3d& pos, const Eigen::Vector3d& polyhedronCentroid, const Eigen::Matrix3d& polyhedronTransform) const;
 
     protected:
         int m_Order;

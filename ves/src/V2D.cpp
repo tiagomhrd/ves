@@ -7,12 +7,13 @@
 #include "ves_internal.h"
 
 namespace ves {
-    V2D::V2D(const std::vector<Eigen::Vector2d> &polygon, const int order, const int maxMonomialOrder)
-        : m_Polygon{polygon}, m_Order{order}, m_InvDiameter{pow(ptp::Polygon2D::Diameter(polygon), -1.)}
+    V2D::V2D(const std::vector<Eigen::Vector2d> &polygon, const int order, const int maxMonomialOrder, const ElementOptions& options)
+        : m_Polygon{polygon}, m_Order{order}, m_InvDiameter{pow(ptp::Polygon2D::Diameter(polygon), -1.)}, m_Options{options}
     {
         // Centroid
         std::vector<double> integrals = ptp::Polygon2D::MonomialIntegrals(m_Polygon, 1);
         m_Centroid = Eigen::Vector2d(integrals[1], integrals[2]) / integrals[0];
+        m_BasisTransform = ComputeBasisTransform(m_Polygon, m_Centroid, m_Options.basis);
         
         // Scaled Monomial Integrals
         m_SMIntegrals = ScaledMonomialIntegrals(std::max(maxMonomialOrder, 2 * order));
@@ -90,9 +91,22 @@ namespace ves {
     {
         return m_SMIntegrals.data();
     }
+    const Eigen::Matrix2d V2D::BasisTransform() const
+    {
+        return m_BasisTransform;
+    }
+    const Eigen::MatrixXd V2D::MomentFactor() const
+    {
+        const int nInner = mnl::PSpace2D::SpaceDim(m_Order - 2);
+        Eigen::MatrixXd mass(nInner, nInner);
+        for (int alpha = 0; alpha < nInner; ++alpha)
+            for (int beta = 0; beta < nInner; ++beta)
+                mass(alpha, beta) = SMIntegral(mnl::PSpace2D::Product(alpha, beta));
+        return ComputeMomentFactor(mass, m_Options.moments);
+    }
     const Eigen::Vector2d V2D::ScaledCoord(const Eigen::Vector2d &pos) const
     {
-        return (pos - m_Centroid) * m_InvDiameter;
+        return m_BasisTransform * (pos - m_Centroid);
     }
     const std::vector<double> V2D::ScaledMonomialIntegrals(const int maxOrder) const
     {
@@ -104,7 +118,7 @@ namespace ves {
         std::vector<double> Integrals = ptp::Polygon2D::MonomialIntegrals(scaledPoints, maxOrder);
         
         // Adjust jacobian
-        const double jacobian = _pow(ptp::Polygon2D::Diameter(m_Polygon), 2);
+        const double jacobian = 1. / m_BasisTransform.determinant();
         std::transform(Integrals.begin(), Integrals.end(), Integrals.begin(), [&jacobian](double integral){ return integral * jacobian; });
         
         return Integrals;
@@ -145,30 +159,34 @@ namespace ves {
             for (int beta = 0; beta < nk; ++beta)
                 D(m_Order * nV + alpha, beta) = SMIntegral(mnl::PSpace2D::Product(alpha, beta));
         D.block(m_Order * nV, 0, nInner, nk) /= Area();
+        if (m_Options.moments == InternalMoments::Orthonormal)
+            D.bottomRows(nInner) = MomentFactor().triangularView<Eigen::Lower>().solve(D.bottomRows(nInner)).eval();
         return D;
     }
     const Eigen::MatrixXd V2D::GGradTilde_Impl() const
     {
         const int nk = mnl::PSpace2D::SpaceDim(m_Order);
         Eigen::MatrixXd G = Eigen::MatrixXd::Zero(nk, nk);
-        for (int alpha = 1; alpha < nk; ++alpha) {
-            const int   alphaX = mnl::PSpace2D::D(alpha, 0),
-                        alphaY = mnl::PSpace2D::D(alpha, 1),
-                        alphaEX = mnl::PSpace2D::Exponent(alpha, 0), 
-                        alphaEY = mnl::PSpace2D::Exponent(alpha, 1);
-            for (int beta = 1; beta < nk; ++beta){
-                const int   betaX = mnl::PSpace2D::D(beta, 0),
-                            betaY = mnl::PSpace2D::D(beta, 1),
-                            betaEX = mnl::PSpace2D::Exponent(beta, 0), 
-                            betaEY = mnl::PSpace2D::Exponent(beta, 1);
-                
-                if (alphaX * betaX >= 0)
-                    G(alpha, beta) += alphaEX * betaEX * SMIntegral(mnl::PSpace2D::Product(alphaX, betaX));
-                if (alphaY * betaY >= 0)
-                    G(alpha, beta) += alphaEY * betaEY * SMIntegral(mnl::PSpace2D::Product(alphaY, betaY));
+        // Products of the gradients, in terms of the ones in scaled coordinates
+        const Eigen::Matrix2d metric = m_BasisTransform * m_BasisTransform.transpose();
+        for (int i = 0; i < 2; ++i) {
+            for (int j = 0; j < 2; ++j) {
+                if (metric(i, j) == 0.0) // No cross terms for scaled monomials
+                    continue;
+                for (int alpha = 1; alpha < nk; ++alpha) {
+                    const int alphaE = mnl::PSpace2D::Exponent(alpha, i);
+                    if (alphaE == 0)
+                        continue;
+                    const int alphaD = mnl::PSpace2D::D(alpha, i);
+                    for (int beta = 1; beta < nk; ++beta) {
+                        const int betaE = mnl::PSpace2D::Exponent(beta, j);
+                        if (betaE == 0)
+                            continue;
+                        G(alpha, beta) += metric(i, j) * alphaE * betaE * SMIntegral(mnl::PSpace2D::Product(alphaD, mnl::PSpace2D::D(beta, j)));
+                    }
+                }
             }
         }
-        G *= m_InvDiameter * m_InvDiameter;
         return G;
     }
     const Eigen::MatrixXd V2D::GGrad_Impl() const
@@ -212,12 +230,14 @@ namespace ves {
             const Eigen::Vector2d weightedNormalCombination = 
                 WeightedNormalFromLine(m_Polygon[previous], m_Polygon[current]) + 
                 WeightedNormalFromLine(m_Polygon[current], m_Polygon[next]);
+            // The gradients below are in scaled coordinates
+            const Eigen::Vector2d scaledNormalCombination = m_BasisTransform * weightedNormalCombination;
 
             for (int alpha = 1; alpha < nk; ++alpha){
                 const Eigen::Vector2d gradAlpha(
-                    mnl::PSpace2D::Exponent(alpha, 0) * SM(mnl::PSpace2D::D(alpha, 0), m_Polygon[current]) * m_InvDiameter,
-                    mnl::PSpace2D::Exponent(alpha, 1) * SM(mnl::PSpace2D::D(alpha, 1), m_Polygon[current]) * m_InvDiameter);
-                B(alpha, current) += gradAlpha.dot(weightedNormalCombination) * vertexWeight;
+                    mnl::PSpace2D::Exponent(alpha, 0) * SM(mnl::PSpace2D::D(alpha, 0), m_Polygon[current]),
+                    mnl::PSpace2D::Exponent(alpha, 1) * SM(mnl::PSpace2D::D(alpha, 1), m_Polygon[current]));
+                B(alpha, current) += gradAlpha.dot(scaledNormalCombination) * vertexWeight;
             }
         }
 
@@ -232,28 +252,34 @@ namespace ves {
         for (int v = 1; v < nV + 1; ++v) {
             const int start = v - 1,
                       end = v % nV;
-            const Eigen::Vector2d weightedNormal = WeightedNormalFromLine(m_Polygon[start], m_Polygon[end]);
+            const Eigen::Vector2d scaledNormal = m_BasisTransform * WeightedNormalFromLine(m_Polygon[start], m_Polygon[end]);
             for (int e = 0; e < nEdgeNodes; ++e){
                 const Eigen::Vector2d pos = (1 - lobattoQuad[1 + e][0]) * m_Polygon[start] + lobattoQuad[1 + e][0] * m_Polygon[end];
                 for (int alpha = 1; alpha < nk; ++alpha){
                     const Eigen::Vector2d gradAlpha(
-                        mnl::PSpace2D::Exponent(alpha, 0) * SM(mnl::PSpace2D::D(alpha, 0), pos) * m_InvDiameter,
-                        mnl::PSpace2D::Exponent(alpha, 1) * SM(mnl::PSpace2D::D(alpha, 1), pos) * m_InvDiameter);
-                    B(alpha, nV + nEdgeNodes * start + e) += gradAlpha.dot(weightedNormal) * lobattoQuad[1 + e][1];
+                        mnl::PSpace2D::Exponent(alpha, 0) * SM(mnl::PSpace2D::D(alpha, 0), pos),
+                        mnl::PSpace2D::Exponent(alpha, 1) * SM(mnl::PSpace2D::D(alpha, 1), pos));
+                    B(alpha, nV + nEdgeNodes * start + e) += gradAlpha.dot(scaledNormal) * lobattoQuad[1 + e][1];
                 }
             }
         }
 
         // Laplacian term
         const double area = SMIntegral(0);
-        for (int beta = 0; beta < nInner; ++beta){
-            const int alphaX = mnl::PSpace2D::AD(mnl::PSpace2D::AD(beta, 0), 0),
-                      alphaY = mnl::PSpace2D::AD(mnl::PSpace2D::AD(beta, 1), 1);
-            const int expX = mnl::PSpace2D::Exponent(alphaX, 0),
-                      expY = mnl::PSpace2D::Exponent(alphaY, 1);
-            B(alphaX, m_Order * nV + beta) -= area * m_InvDiameter * m_InvDiameter * expX * (expX - 1);
-            B(alphaY, m_Order * nV + beta) -= area * m_InvDiameter * m_InvDiameter * expY * (expY - 1);
+        const Eigen::Matrix2d metric = m_BasisTransform * m_BasisTransform.transpose();
+        for (int i = 0; i < 2; ++i) {
+            for (int j = 0; j < 2; ++j) {
+                if (metric(i, j) == 0.0) // No mixed derivatives for scaled monomials
+                    continue;
+                for (int beta = 0; beta < nInner; ++beta) {
+                    const int dAlpha = mnl::PSpace2D::AD(beta, i),
+                              alpha = mnl::PSpace2D::AD(dAlpha, j);
+                    B(alpha, m_Order * nV + beta) -= area * metric(i, j) * mnl::PSpace2D::Exponent(alpha, j) * mnl::PSpace2D::Exponent(dAlpha, i);
+                }
+            }
         }
+        if (m_Options.moments == InternalMoments::Orthonormal)
+            B.rightCols(nInner) = (B.rightCols(nInner) * MomentFactor()).eval();
 
         // P0
         B(0, m_Order * nV) = 1.0;
@@ -280,7 +306,7 @@ namespace ves {
         const int nk = mnl::PSpace2D::SpaceDim(m_Order);
         Eigen::MatrixXd B = G0() * PiGrad();
         B.block(0, 0, nInner, nDOF).setZero();
-        B.block(0, m_Order * nV, nInner, nInner) = Eigen::MatrixXd::Identity(nInner, nInner) * Area();
+        B.block(0, m_Order * nV, nInner, nInner) = MomentFactor() * Area();
         return B;
     }
 }
