@@ -775,6 +775,19 @@ TEST_CASE("3D Unique Vertices") {
 	}
 }
 
+TEST_CASE("3D Flat Tetrahedron") {
+	// The L2 system is ill-conditioned enough here for a rank-revealing solver to drop valid pivots
+	const int k = 4;
+	const Eigen::Matrix3d flatten = Eigen::Vector3d(1., 1., 0.1).asDiagonal();
+	const Mesh m = SoloTetrahedron(k, Eigen::Vector3d::Zero(), flatten);
+	const auto& VE = m.Polyhedra[0];
+	const int nuk = mnl::PSpace3D::SpaceDim(k);
+	const Eigen::MatrixXd I = Eigen::MatrixXd::Identity(nuk, nuk);
+	const Eigen::MatrixXd D = VE.D();
+	CHECK_THAT((VE.PiGrad() * D - I).norm(), Catch::Matchers::WithinAbs(0.0, 1e-2));
+	CHECK_THAT((VE.Pi0() * D - I).norm(), Catch::Matchers::WithinAbs(0.0, 1e-2));
+}
+
 int main(int argc, char* argv[]) {
 	int result = Catch::Session().run(argc, argv);
 	return result;
