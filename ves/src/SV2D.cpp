@@ -9,12 +9,13 @@
 #include "ves_internal.h"
 
 namespace ves {
-    SV2D::SV2D(const std::vector<Eigen::Vector2d> &polygon, const int order, const int maxMonomialOrder)
-        : m_Polygon{polygon}, m_Order{order}, m_InvDiameter{pow(ptp::Polygon2D::Diameter(polygon), -1.0)}
+    SV2D::SV2D(const std::vector<Eigen::Vector2d> &polygon, const int order, const int maxMonomialOrder, const ElementOptions& options)
+        : m_Polygon{polygon}, m_Order{order}, m_InvDiameter{pow(ptp::Polygon2D::Diameter(polygon), -1.0)}, m_Options{options}
     {
         // Centroid
         std::vector<double> integrals = ptp::Polygon2D::MonomialIntegrals(m_Polygon, 1);
         m_Centroid = Eigen::Vector2d(integrals[1], integrals[2]) / integrals[0];
+        m_BasisTransform = ComputeBasisTransform(m_Polygon, m_Centroid, m_Options.basis);
         
         // Inner Order
         m_ConcavityOrder = CheckConcavity();
@@ -93,9 +94,22 @@ namespace ves {
         return m_SMIntegrals.data();
     }
 
+    const Eigen::Matrix2d SV2D::BasisTransform() const
+    {
+        return m_BasisTransform;
+    }
+    const Eigen::MatrixXd SV2D::MomentFactor() const
+    {
+        const int nInner = mnl::PSpace2D::SpaceDim(m_InnerOrder);
+        Eigen::MatrixXd mass(nInner, nInner);
+        for (int alpha = 0; alpha < nInner; ++alpha)
+            for (int beta = 0; beta < nInner; ++beta)
+                mass(alpha, beta) = SMIntegral(mnl::PSpace2D::Product(alpha, beta));
+        return ComputeMomentFactor(mass, m_Options.moments);
+    }
     const Eigen::Vector2d SV2D::ScaledCoord(const Eigen::Vector2d &pos) const
     {
-        return (pos - m_Centroid) * m_InvDiameter;
+        return m_BasisTransform * (pos - m_Centroid);
     }
 
     const std::vector<double> SV2D::ScaledMonomialIntegrals(const int maxOrder) const
@@ -108,7 +122,7 @@ namespace ves {
         std::vector<double> Integrals = ptp::Polygon2D::MonomialIntegrals(scaledPoints, maxOrder);
         
         // Adjust jacobian
-        const double jacobian = _pow(ptp::Polygon2D::Diameter(m_Polygon), 2);
+        const double jacobian = 1. / m_BasisTransform.determinant();
         std::transform(Integrals.begin(), Integrals.end(), Integrals.begin(), [&jacobian](double integral){ return integral * jacobian; });
         
         return Integrals;
@@ -149,6 +163,11 @@ namespace ves {
             }
         }
 
+        const bool orthonormal = m_Options.moments == InternalMoments::Orthonormal;
+        const Eigen::MatrixXd momentFactor = MomentFactor();
+        if (orthonormal)
+            D.middleRows(m_Order * nv, nInner) = momentFactor.triangularView<Eigen::Lower>().solve(D.middleRows(m_Order * nv, nInner)).eval();
+
         if (convex)
             return D;
 
@@ -158,6 +177,9 @@ namespace ves {
                     D(m_Order * nv + nInner + beta, alpha) += SMIntegral(mnl::PSpace2D::Product(mnl::PSpace2D::Product(alpha, beta), index)) * val * invArea;
             }
         }
+
+        if (orthonormal) // The second set of moments uses the same polynomials
+            D.bottomRows(nInner) = momentFactor.triangularView<Eigen::Lower>().solve(D.bottomRows(nInner)).eval();
 
         return D;
     }
@@ -254,31 +276,29 @@ namespace ves {
         // Interior term (Laplacian)
 
         // Contribution of internal DOFs (if existing)
+        const int internal = m_Order * nv; // Index of the first internal DOF
+        const Eigen::MatrixXd momentFactor = MomentFactor();
         const int nLaplacianSpace = mnl::PSpace2D::SpaceDim(m_Order - 2);
         for (int beta = 0; beta < std::min(nInner, nLaplacianSpace); ++beta) {
-            const int IdX = mnl::PSpace2D::AD(beta, 0),
-                      IdY = mnl::PSpace2D::AD(beta, 1);
-
-            const int expXIdX = mnl::PSpace2D::Exponent(IdX, 0),
-                      expYIdY = mnl::PSpace2D::Exponent(IdY, 1);
-            
-            const int i = m_Order * nv + beta;
-            B0Dx(IdX, i) -= Area() * m_InvDiameter * expXIdX;
-            B0Dy(IdY, i) -= Area() * m_InvDiameter * expYIdY;
+            for (int j = 0; j < 2; ++j) { // Derivatives in scaled coordinates
+                const int Id = mnl::PSpace2D::AD(beta, j);
+                const double derivative = Area() * mnl::PSpace2D::Exponent(Id, j);
+                B0Dx.row(Id).segment(internal, nInner) -= derivative * m_BasisTransform(j, 0) * momentFactor.row(beta);
+                B0Dy.row(Id).segment(internal, nInner) -= derivative * m_BasisTransform(j, 1) * momentFactor.row(beta);
+            }
         }
         // Contribution of the Serendipity projection
         for (int beta = nInner; beta < nLaplacianSpace; ++beta) { // Works better this way
-            const int IdX = mnl::PSpace2D::AD(beta, 0),
-                      IdY = mnl::PSpace2D::AD(beta, 1);
+            // Integrals of the basis functions multiplied by the monomial of index beta
+            Eigen::RowVectorXd aux = Eigen::RowVectorXd::Zero(nDof);
+            for (int alpha{}, nk = mnl::PSpace2D::SpaceDim(m_Order); alpha < nk; ++alpha)
+                aux += SMIntegral(mnl::PSpace2D::Product(beta, alpha)) * m_PiS.row(alpha);
 
-            const int expXIdX = mnl::PSpace2D::Exponent(IdX, 0),
-                      expYIdY = mnl::PSpace2D::Exponent(IdY, 1);
-
-            for (int alpha{}, nk = mnl::PSpace2D::SpaceDim(m_Order); alpha < nk; ++alpha) {
-                int pindex = mnl::PSpace2D::Product(beta, alpha);
-                const Eigen::VectorXd aux = m_InvDiameter * SMIntegral(pindex) * m_PiS.row(alpha);
-                B0Dx.row(IdX) -= aux * expXIdX;
-                B0Dy.row(IdY) -= aux * expYIdY;
+            for (int j = 0; j < 2; ++j) { // Derivatives in scaled coordinates
+                const int Id = mnl::PSpace2D::AD(beta, j);
+                const int exponent = mnl::PSpace2D::Exponent(Id, j);
+                B0Dx.row(Id) -= exponent * m_BasisTransform(j, 0) * aux;
+                B0Dy.row(Id) -= exponent * m_BasisTransform(j, 1) * aux;
             }
         }
 
@@ -306,12 +326,13 @@ namespace ves {
             mnl::pnl2D s;
             s.Terms.reserve(3);
             // The sides are given in global coordinates, a + b*x + c*y = 0, but the monomials are functions of the scaled ones.
-            // Using a unit normal and dividing by the diameter keeps the result independent of position and size.
+            // Using a unit normal in scaled coordinates keeps the result independent of position and size.
             const Eigen::Vector2d normal(v[1], v[2]);
-            const double invNorm = 1. / normal.norm();
-            s.Terms[0] = (v[0] + normal.dot(m_Centroid)) * invNorm * m_InvDiameter;
-            s.Terms[1] = v[1] * invNorm;
-            s.Terms[2] = v[2] * invNorm;
+            const Eigen::Vector2d scaledNormal = m_BasisTransform.transpose().inverse() * normal;
+            const double invNorm = 1. / scaledNormal.norm();
+            s.Terms[0] = (v[0] + normal.dot(m_Centroid)) * invNorm;
+            s.Terms[1] = scaledNormal[0] * invNorm;
+            s.Terms[2] = scaledNormal[1] * invNorm;
             f *= s;
         }
         for (const auto& [key, val] : f.Terms)

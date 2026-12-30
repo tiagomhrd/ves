@@ -826,6 +826,229 @@ TEST_CASE("3D Flat Tetrahedron") {
 	CHECK_THAT((VE.Pi0() * D - I).norm(), Catch::Matchers::WithinAbs(0.0, 1e-2));
 }
 
+const ves::ElementOptions inertial{ves::PolynomialBasis::InertialMonomials, ves::InternalMoments::Monomials};
+const ves::ElementOptions orthonormal{ves::PolynomialBasis::ScaledMonomials, ves::InternalMoments::Orthonormal};
+const ves::ElementOptions inertialOrthonormal{ves::PolynomialBasis::InertialMonomials, ves::InternalMoments::Orthonormal};
+const std::vector<std::pair<std::string, ves::ElementOptions>> allOptions{
+	{"scaled", {}}, {"inertial", inertial}, {"orthonormal", orthonormal}, {"inertial orthonormal", inertialOrthonormal}
+};
+
+// Values of the first nk monomials of an element at a set of points
+template <typename Element, typename Point>
+Eigen::MatrixXd MonomialValues(const Element& VE, const std::vector<Point>& points, const int nk) {
+	Eigen::MatrixXd values(points.size(), nk);
+	for (int i = 0; i < (int)points.size(); ++i)
+		for (int alpha = 0; alpha < nk; ++alpha)
+			values(i, alpha) = VE.SM(alpha, points[i]);
+	return values;
+}
+
+// Matrix that converts the internal DOFs of an element to moments against the scaled monomials of a reference one
+template <typename Element, typename Point>
+Eigen::MatrixXd ToReferenceMoments(const Element& reference, const Element& VE, const std::vector<Point>& points, const int nInner) {
+	if (nInner == 0)
+		return Eigen::MatrixXd::Zero(0, 0);
+	const Eigen::MatrixXd change = MonomialValues(VE, points, nInner).colPivHouseholderQr().solve(MonomialValues(reference, points, nInner));
+	return change.transpose() * VE.MomentFactor();
+}
+
+const std::vector<Eigen::Vector2d> elongatedPolygon{{0., 0.}, {2., .5}, {2.6, 1.3}, {1.8, 1.7}, {.3, 1.1}};
+
+std::vector<Eigen::Vector2d> SamplePoints2D() {
+	std::vector<Eigen::Vector2d> points;
+	for (int i = 0; i < 7; ++i)
+		for (int j = 0; j < 7; ++j)
+			points.emplace_back(i * .4, j * .25);
+	return points;
+}
+
+TEST_CASE("2D Options Give the Same Projections") {
+	const auto points = SamplePoints2D();
+	for (int k = 1; k <= 4; ++k) {
+		const int nk = mnl::PSpace2D::SpaceDim(k), nInner = mnl::PSpace2D::SpaceDim(k - 2);
+		const ves::V2D reference(elongatedPolygon, k);
+		const Eigen::MatrixXd P = MonomialValues(reference, points, nk);
+		const int nDof = (int)reference.PiGrad().cols();
+		for (const auto& [name, options] : allOptions) {
+			SECTION("V2D " + name + " k=" + std::to_string(k)) {
+				const ves::V2D VE(elongatedPolygon, k, -1, options);
+				const Eigen::MatrixXd Q = MonomialValues(VE, points, nk);
+				Eigen::MatrixXd T = Eigen::MatrixXd::Identity(nDof, nDof); // reference DOFs = T * DOFs
+				T.bottomRightCorner(nInner, nInner) = ToReferenceMoments(reference, VE, points, nInner);
+				CHECK((Q * VE.PiGrad() - P * reference.PiGrad() * T).norm() < tol);
+				CHECK((Q * VE.Pi0() - P * reference.Pi0() * T).norm() < tol);
+				const Eigen::MatrixXd K = VE.PiGrad().transpose() * VE.GGradTilde() * VE.PiGrad();
+				const Eigen::MatrixXd KReference = reference.PiGrad().transpose() * reference.GGradTilde() * reference.PiGrad();
+				CHECK((K - T.transpose() * KReference * T).norm() < tol);
+			}
+		}
+	}
+	// Without internal DOFs the serendipity elements have the same DOFs for every option
+	for (int k = 1; k <= 3; ++k) {
+		const ves::SV2D reference(elongatedPolygon, k);
+		const ves::SE2V2D referenceSE(elongatedPolygon, k);
+		REQUIRE(reference.InnerOrder() < 0);
+		const int nk = mnl::PSpace2D::SpaceDim(k), nk1 = mnl::PSpace2D::SpaceDim(k - 1);
+		const int nl = mnl::PSpace2D::SpaceDim(referenceSE.SFGradOrder());
+		SECTION("SV2D and SE2V2D k=" + std::to_string(k)) {
+			const ves::SV2D VE(elongatedPolygon, k, -1, inertial);
+			CHECK((MonomialValues(VE, points, nk) * VE.PiS() - MonomialValues(reference, points, nk) * reference.PiS()).norm() < tol);
+			CHECK((MonomialValues(VE, points, nk1) * VE.Pi0Dx() - MonomialValues(reference, points, nk1) * reference.Pi0Dx()).norm() < tol);
+			CHECK((MonomialValues(VE, points, nk1) * VE.Pi0Dy() - MonomialValues(reference, points, nk1) * reference.Pi0Dy()).norm() < tol);
+			if (referenceSE.InnerOrder() < 0) {
+				const ves::SE2V2D SE(elongatedPolygon, k, -1, -1, inertial);
+				REQUIRE(SE.InnerOrder() < 0);
+				CHECK((MonomialValues(SE, points, nl) * SE.Pi0Dx() - MonomialValues(referenceSE, points, nl) * referenceSE.Pi0Dx()).norm() < tol);
+				CHECK((MonomialValues(SE, points, nl) * SE.Pi0Dy() - MonomialValues(referenceSE, points, nl) * referenceSE.Pi0Dy()).norm() < tol);
+			}
+		}
+	}
+}
+
+// Column alpha has the coefficients of the derivative of monomial alpha with respect to coordinate x
+Eigen::MatrixXd DerivativeCoefficients(const Eigen::Matrix2d& transform, const int rows, const int cols, const int x) {
+	Eigen::MatrixXd out = Eigen::MatrixXd::Zero(rows, cols);
+	for (int alpha = 1; alpha < cols; ++alpha)
+		for (int i = 0; i < 2; ++i)
+			if (mnl::PSpace2D::Exponent(alpha, i) > 0)
+				out(mnl::PSpace2D::D(alpha, i), alpha) += mnl::PSpace2D::Exponent(alpha, i) * transform(i, x);
+	return out;
+}
+
+TEST_CASE("2D Options Polynomial Endomorphism") {
+	const std::vector<std::pair<std::string, std::vector<Eigen::Vector2d>>> polygons{
+		{"Triangle", {{0., 0.}, {2., .3}, {.5, 1.}}},
+		{"Quadrilateral", {{5., 3.}, {8., 3.5}, {8.3, 4.6}, {4.8, 4.}}},
+		{"L-shape", {{0., 0.}, {2., 0.}, {2., 1.}, {1., 1.}, {1., 2.}, {0., 2.}}},
+		{"Dart", {{0., 0.}, {1., .3}, {2., 0.}, {1., 1.5}}},
+	};
+	for (const auto& [shape, poly] : polygons) {
+		for (const auto& [name, options] : allOptions) {
+			for (int k = 1; k <= 4; ++k) {
+				const int nk = mnl::PSpace2D::SpaceDim(k);
+				const std::string label = shape + " " + name + " k=" + std::to_string(k);
+				const Eigen::MatrixXd I = Eigen::MatrixXd::Identity(nk, nk);
+				SECTION("V2D " + label) {
+					const ves::V2D VE(poly, k, -1, options);
+					CHECK((VE.PiGrad() * VE.D() - I).norm() < tol);
+					CHECK((VE.Pi0() * VE.D() - I).norm() < tol);
+				}
+				SECTION("SV2D " + label) {
+					const ves::SV2D VE(poly, k, -1, options);
+					const Eigen::MatrixXd D = VE.D();
+					const int rows = (int)VE.Pi0Dx().rows();
+					CHECK((VE.PiS() * D - I).norm() < tol);
+					CHECK((VE.Pi0Dx() * D - DerivativeCoefficients(VE.BasisTransform(), rows, nk, 0)).norm() < tol);
+					CHECK((VE.Pi0Dy() * D - DerivativeCoefficients(VE.BasisTransform(), rows, nk, 1)).norm() < tol);
+				}
+				SECTION("SE2V2D " + label) {
+					const ves::SE2V2D VE(poly, k, -1, -1, options);
+					const Eigen::MatrixXd D = VE.D().leftCols(nk);
+					const int rows = (int)VE.Pi0Dx().rows();
+					CHECK((VE.Pi0() * D - I).norm() < 1e-4);
+					CHECK((VE.Pi0Dx() * D - DerivativeCoefficients(VE.BasisTransform(), rows, nk, 0)).norm() < 1e-4);
+					CHECK((VE.Pi0Dy() * D - DerivativeCoefficients(VE.BasisTransform(), rows, nk, 1)).norm() < 1e-4);
+				}
+			}
+		}
+	}
+}
+
+TEST_CASE("2D Orthonormal Moments") {
+	const int k = 5, nInner = mnl::PSpace2D::SpaceDim(k - 2);
+	const ves::V2D VE(elongatedPolygon, k, -1, inertialOrthonormal);
+	const Eigen::MatrixXd LInverse = VE.MomentFactor().inverse();
+	const Eigen::MatrixXd mass = LInverse * VE.G0().topLeftCorner(nInner, nInner) * LInverse.transpose() / VE.Area();
+	CHECK((mass - Eigen::MatrixXd::Identity(nInner, nInner)).norm() < tol);
+	// The first moment is still the average, and the default has the monomial moments
+	CHECK_THAT(VE.MomentFactor()(0, 0), Catch::Matchers::WithinAbs(1., tol));
+	CHECK(ves::V2D(elongatedPolygon, k).MomentFactor().isIdentity(0.));
+}
+
+TEST_CASE("2D Inertial Basis") {
+	SECTION("Same as the scaled monomials if the inertia is the same in every direction") {
+		const ves::V2D scaled(regularPolygon(6), 3), VE(regularPolygon(6), 3, -1, inertial);
+		CHECK((VE.BasisTransform() - scaled.BasisTransform()).norm() < 1e-12);
+		CHECK((VE.PiGrad() - scaled.PiGrad()).norm() < 1e-9);
+	}
+	SECTION("Independent of the proportions of the element") {
+		// Scaled monomials lose all digits here
+		for (const double height : {1., .1, .001}) {
+			const int k = 6, nk = mnl::PSpace2D::SpaceDim(k);
+			const ves::V2D VE({{0., 0.}, {1., 0.}, {1., height}, {0., height}}, k, -1, inertial);
+			const Eigen::MatrixXd I = Eigen::MatrixXd::Identity(nk, nk);
+			CHECK((VE.PiGrad() * VE.D() - I).norm() < tol);
+			CHECK((VE.Pi0() * VE.D() - I).norm() < tol);
+		}
+	}
+}
+
+struct TestPolyhedron {
+	TestPolyhedron(const std::vector<Eigen::Vector3d>& points, const std::vector<std::vector<size_t>>& faceIndices, const int k,
+	               const ves::ElementOptions& faceOptions, const ves::ElementOptions& options) {
+		for (const auto& indices : faceIndices)
+			faces.emplace_back(ptp::Polygon3D::GetVertices(points, indices), k, faceOptions);
+		std::vector<ves::V3D_Face*> pointers;
+		for (auto& face : faces)
+			pointers.emplace_back(&face);
+		VE = std::make_unique<ves::V3D>(pointers, k, std::vector<size_t>{}, -1, options);
+	}
+	std::vector<ves::V3D_Face> faces;
+	std::unique_ptr<ves::V3D> VE;
+};
+
+const std::vector<std::vector<size_t>> hexahedronFaces{{0, 3, 2, 1}, {4, 5, 6, 7}, {0, 1, 5, 4}, {1, 2, 6, 5}, {2, 3, 7, 6}, {0, 4, 7, 3}};
+const std::vector<std::vector<size_t>> tetrahedronFaces{{0, 2, 1}, {0, 1, 3}, {0, 3, 2}, {1, 2, 3}};
+
+TEST_CASE("3D Options Give the Same Projections") {
+	// Sheared box, so that the basis has cross terms
+	const std::vector<Eigen::Vector3d> vertices{{0., 0., 0.}, {2., .5, 0.}, {2.4, 1.5, .1}, {.4, 1., .1}, {.2, .1, .6}, {2.2, .6, .6}, {2.6, 1.6, .7}, {.6, 1.1, .7}};
+	std::vector<Eigen::Vector3d> points;
+	for (int i = 0; i < 64; ++i)
+		points.emplace_back((i % 4) * .8, (i / 4 % 4) * .5, (i / 16) * .25);
+	for (int k = 1; k <= 3; ++k) {
+		const int nk = mnl::PSpace3D::SpaceDim(k), nInner = mnl::PSpace3D::SpaceDim(k - 2), nInnerFace = mnl::PSpace2D::SpaceDim(k - 2);
+		const TestPolyhedron reference(vertices, hexahedronFaces, k, {}, {});
+		const Eigen::MatrixXd P = MonomialValues(*reference.VE, points, nk);
+		const int nDof = (int)reference.VE->PiGrad().cols();
+		for (const auto& [faceName, faceOptions] : allOptions) {
+			for (const auto& [name, options] : allOptions) {
+				SECTION("Faces: " + faceName + ", polyhedron: " + name + ", k=" + std::to_string(k)) {
+					const TestPolyhedron element(vertices, hexahedronFaces, k, faceOptions, options);
+					const auto& VE = *element.VE;
+					const Eigen::MatrixXd Q = MonomialValues(VE, points, nk);
+					Eigen::MatrixXd T = Eigen::MatrixXd::Identity(nDof, nDof); // reference DOFs = T * DOFs
+					T.bottomRightCorner(nInner, nInner) = ToReferenceMoments(*reference.VE, VE, points, nInner);
+					for (int f = 0; f < 6 && nInnerFace > 0; ++f) {
+						// Moments of polynomials up to order k - 2 >= 1 are enough to relate the DOFs of the faces, which are only used up to that order
+						const int start = nDof - nInner - (6 - f) * nInnerFace;
+						const Eigen::MatrixXd polynomials = MonomialValues(*reference.VE, points, nk).colPivHouseholderQr().solve(Q);
+						const Eigen::MatrixXd DReference = reference.VE->D().middleRows(start, nInnerFace) * polynomials;
+						const Eigen::MatrixXd DT = VE.D().middleRows(start, nInnerFace).transpose();
+						T.block(start, start, nInnerFace, nInnerFace) = DT.colPivHouseholderQr().solve(DReference.transpose()).transpose();
+					}
+					CHECK((Q * VE.PiGrad() - P * reference.VE->PiGrad() * T).norm() < tol);
+					CHECK((Q * VE.Pi0() - P * reference.VE->Pi0() * T).norm() < tol);
+					CHECK((VE.PiGrad() * VE.D() - Eigen::MatrixXd::Identity(nk, nk)).norm() < tol);
+					CHECK((VE.Pi0() * VE.D() - Eigen::MatrixXd::Identity(nk, nk)).norm() < tol);
+				}
+			}
+		}
+	}
+}
+
+TEST_CASE("3D Inertial Basis on Flat Elements") {
+	// Scaled monomials lose all digits here, the error of Pi0 is about 50
+	const double tol = 1e-4;
+	const int k = 5, nk = mnl::PSpace3D::SpaceDim(k);
+	const Eigen::MatrixXd I = Eigen::MatrixXd::Identity(nk, nk);
+	for (const auto& options : {inertial, inertialOrthonormal}) {
+		const TestPolyhedron tetrahedron({{0., 0., 0.}, {1., 0., 0.}, {0., 1., 0.}, {0., 0., .1}}, tetrahedronFaces, k, options, options);
+		CHECK((tetrahedron.VE->PiGrad() * tetrahedron.VE->D() - I).norm() < tol);
+		CHECK((tetrahedron.VE->Pi0() * tetrahedron.VE->D() - I).norm() < tol);
+	}
+}
+
 int main(int argc, char* argv[]) {
 	int result = Catch::Session().run(argc, argv);
 	return result;

@@ -3,6 +3,7 @@
 #define VES_INTERNAL
 #include <vector>
 #include <Eigen/Eigen/Core>
+#include "ElementOptions.h"
 
 namespace ves {
     
@@ -22,6 +23,14 @@ namespace ves {
     // Returns the external normal vector for a line given by start->end
     const Eigen::Vector2d WeightedNormalFromLine(const Eigen::Vector2d& start, const Eigen::Vector2d& end);
     const Eigen::Vector2d NormalFromLine(const Eigen::Vector2d& start, const Eigen::Vector2d& end);
+
+    // Returns the matrix A of the scaled coordinates A * (x - centroid) for the chosen basis. It is symmetric with positive determinant.
+    const Eigen::Matrix2d ComputeBasisTransform(const std::vector<Eigen::Vector2d>& polygon, const Eigen::Vector2d& centroid, const PolynomialBasis basis);
+    const Eigen::Matrix3d ComputeBasisTransform(const std::vector<Eigen::Vector3d>& vertices, const std::vector<std::vector<size_t>>& faces, const Eigen::Vector3d& centroid, const PolynomialBasis basis);
+
+    // Returns the lower triangular matrix L that relates the internal DOFs: (monomial moments) = L * (internal DOFs).
+    // massMatrix holds the integrals of the products of the monomials related to the internal DOFs.
+    const Eigen::MatrixXd ComputeMomentFactor(const Eigen::MatrixXd& massMatrix, const InternalMoments moments);
 
 
 }
