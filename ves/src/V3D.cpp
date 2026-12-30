@@ -20,6 +20,7 @@ namespace ves {
           m_FaceElements{faceElements}, 
           m_Vertices{ComputeVertices()}, 
           m_Faces{ComputeFaces(invertedFaces)}, 
+          m_InvertedFaces{invertedFaces},
           m_EdgeNodes{ComputeEdges()},
           m_InvDiameter{ComputeInvDiameter()},
           m_Centroid{ComputeCentroid()},
@@ -382,9 +383,13 @@ namespace ves {
 
             const auto& face = *m_FaceElements[f];
             const auto BF = face.B0(m_Centroid, m_InvDiameter);
-            const Eigen::Vector3d normal = face.Normal();
+            const bool inverted = std::find(m_InvertedFaces.cbegin(), m_InvertedFaces.cend(), f) != m_InvertedFaces.cend();
+            const Eigen::Vector3d normal = (inverted ? -1. : 1.) * face.Normal();
 
-            const auto& faceIndices = m_Faces[f];
+            // The DOFs in BF follow the vertex order of the face element, which is the opposite of the one in m_Faces for inverted faces.
+            auto faceIndices = m_Faces[f];
+            if (inverted)
+                std::reverse(faceIndices.begin(), faceIndices.end());
             const size_t nvF = faceIndices.size();
             const int nBF = m_Order * (int)nvF;
             const int ndofF = nBF + nki;
