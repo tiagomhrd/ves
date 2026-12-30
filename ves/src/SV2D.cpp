@@ -142,9 +142,11 @@ namespace ves {
             return D;
 
         // Laplacian term if internal DOFs exist
+        // The moments are divided by the area, as in V2D, so that D does not depend on the size of the element.
+        const double invArea = 1. / Area();
         for (size_t beta{}; beta < nInner; ++beta) {
             for (size_t alpha{}; alpha < nk; ++alpha) {
-                D(m_Order * nv + beta, alpha) += SMIntegral(mnl::PSpace2D::Product(alpha, beta));
+                D(m_Order * nv + beta, alpha) += SMIntegral(mnl::PSpace2D::Product(alpha, beta)) * invArea;
             }
         }
 
@@ -154,7 +156,7 @@ namespace ves {
         for (size_t beta{}; beta < nInner; ++beta) {
             for (size_t alpha{}; alpha < nk; ++alpha) {
                 for (const auto& [index, val] : m_ConcavityFunction)
-                    D(m_Order * nv + nInner + beta, alpha) += SMIntegral(mnl::PSpace2D::Product(mnl::PSpace2D::Product(alpha, beta), index)) * val;
+                    D(m_Order * nv + nInner + beta, alpha) += SMIntegral(mnl::PSpace2D::Product(mnl::PSpace2D::Product(alpha, beta), index)) * val * invArea;
             }
         }
 
@@ -260,8 +262,8 @@ namespace ves {
                       expYIdY = mnl::PSpace2D::Exponent(IdY, 1);
             
             const int i = m_Order * nv + beta;
-            B0Dx(IdX, i) -= m_InvDiameter * expXIdX;
-            B0Dy(IdY, i) -= m_InvDiameter * expYIdY;
+            B0Dx(IdX, i) -= Area() * m_InvDiameter * expXIdX;
+            B0Dy(IdY, i) -= Area() * m_InvDiameter * expYIdY;
         }
         // Contribution of the Serendipity projection
         for (int beta = nInner, nLaplacianSpace = mnl::PSpace2D::SpaceDim(m_Order - 2); beta < nLaplacianSpace; ++beta) { // Works better this way

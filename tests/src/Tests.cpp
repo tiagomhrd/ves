@@ -221,6 +221,29 @@ static std::vector<Eigen::Vector2d> regularPolygon(const int nv) {
 	return polygon;
 }
 
+TEST_CASE("2D Independence of Element Size") {
+	// Order 4 on a square has internal degrees of freedom
+	const int k = 4;
+	const Eigen::MatrixXd I = Eigen::MatrixXd::Identity(mnl::PSpace2D::SpaceDim(k), mnl::PSpace2D::SpaceDim(k));
+	const std::vector<Eigen::Vector2d> square{{0., 0.}, {1., 0.}, {1., 1.}, {0., 1.}};
+	const ves::SV2D refSV(square, k);
+	const ves::SE2V2D refSE(square, k);
+	for (const double size : {1e-3, 1e-2, 1e2}) {
+		auto poly = square;
+		for (auto& point : poly)
+			point *= size;
+		const ves::SV2D SV(poly, k);
+		const ves::SE2V2D SE(poly, k);
+		CHECK_THAT((SV.D() - refSV.D()).norm(), Catch::Matchers::WithinAbs(0.0, tol));
+		CHECK_THAT((SE.D() - refSE.D()).norm(), Catch::Matchers::WithinAbs(0.0, tol));
+		CHECK_THAT((SV.PiS() * SV.D() - I).norm(), Catch::Matchers::WithinAbs(0.0, tol));
+		CHECK_THAT((SE.PiS() * SE.D() - I).norm(), Catch::Matchers::WithinAbs(0.0, tol));
+		// Derivatives scale with the inverse of the size
+		CHECK_THAT((SV.Pi0Dx() * size - refSV.Pi0Dx()).norm(), Catch::Matchers::WithinAbs(0.0, tol));
+		CHECK_THAT((SE.Pi0Dx() * size - refSE.Pi0Dx()).norm(), Catch::Matchers::WithinAbs(0.0, 1e-5));
+	}
+}
+
 // Given order and diameter, this returns a (n_{k-1} x nk, with k = order) matrix containing the monomial coordinates for the dx derivatives
 const Eigen::MatrixXd DxD(const int order, const double invDiameter){
 	const int nk = mnl::PSpace2D::SpaceDim(order), nk1 = mnl::PSpace2D::SpaceDim(order - 1);
