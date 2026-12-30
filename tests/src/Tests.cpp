@@ -527,6 +527,41 @@ const Mesh SoloDodecahedron(const int order = 1, const Eigen::Vector3d& translat
 
 }
 
+TEST_CASE("3D Shared Face") {
+	// Two cubes with a common face at x = 1, whose normal points out of the first one.
+	std::vector<Eigen::Vector3d> Points;
+	for (int x = 0; x < 3; ++x) {
+		Points.emplace_back(x, 0., 0.);
+		Points.emplace_back(x, 1., 0.);
+		Points.emplace_back(x, 1., 1.);
+		Points.emplace_back(x, 0., 1.);
+	}
+	const std::vector<std::vector<size_t>> FaceIndices{
+		{4, 5, 6, 7},
+		{0, 3, 2, 1}, {0, 4, 7, 3}, {1, 2, 6, 5}, {0, 1, 5, 4}, {3, 7, 6, 2},
+		{8, 9, 10, 11}, {4, 8, 11, 7}, {5, 6, 10, 9}, {4, 5, 9, 8}, {7, 11, 10, 6}
+	};
+	for (int k = 1; k <= 2; ++k) {
+		SECTION("k=" + std::to_string(k)) {
+			std::vector<ves::V3D_Face> faces;
+			faces.reserve(FaceIndices.size());
+			for (const auto& indices : FaceIndices)
+				faces.emplace_back(ptp::Polygon3D::GetVertices(Points, indices), k);
+
+			const ves::V3D first({&faces[0], &faces[1], &faces[2], &faces[3], &faces[4], &faces[5]}, k);
+			const ves::V3D second({&faces[0], &faces[6], &faces[7], &faces[8], &faces[9], &faces[10]}, k, {0});
+
+			const int nuk = mnl::PSpace3D::SpaceDim(k);
+			const Eigen::MatrixXd I = Eigen::MatrixXd::Identity(nuk, nuk);
+			for (const auto* VE : {&first, &second}) {
+				REQUIRE_THAT(VE->Volume(), Catch::Matchers::WithinAbs(1.0, tol));
+				REQUIRE_THAT((VE->PiGrad() * VE->D() - I).norm(), Catch::Matchers::WithinAbs(0.0, tol));
+				REQUIRE_THAT((VE->Pi0() * VE->D() - I).norm(), Catch::Matchers::WithinAbs(0.0, tol));
+			}
+		}
+	}
+}
+
 TEST_CASE("3D Polynomial Endomorphism") {
 	const int maxOrder = 2;
 	std::stringstream ss;

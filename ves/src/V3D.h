@@ -79,6 +79,7 @@ namespace ves {
         const std::vector<V3D_Face*> m_FaceElements;
         const std::vector<Eigen::Vector3d> m_Vertices;
         const std::vector<std::vector<size_t>> m_Faces; // Each face is defined by a vector of vertex indices
+        const std::vector<size_t> m_InvertedFaces; // Faces whose element has its normal pointing into the polyhedron
         
         // Internal representation of edges
         const std::vector<EdgeCode> m_EdgeNodes; // Each entry encodes start and end point and innerPosition
