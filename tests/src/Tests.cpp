@@ -369,6 +369,44 @@ TEST_CASE("2D Polynomial Endomorphism") {
 	}
 }
 
+TEST_CASE("2D Concave Polynomial Endomorphism") {
+	const std::vector<std::pair<std::string, std::vector<Eigen::Vector2d>>> polygons{
+		{"L-shape", {{0., 0.}, {2., 0.}, {2., 1.}, {1., 1.}, {1., 2.}, {0., 2.}}},
+		{"Dart", {{0., 0.}, {1., .3}, {2., 0.}, {1., 1.5}}},
+		{"Star", {{3., 0.}, {1., 1.}, {0., 3.}, {-1., 1.}, {-3., 0.}, {-1., -1.}, {0., -3.}, {1., -1.}}},
+	};
+	for (const auto& [name, basePolygon] : polygons) {
+		for (int shifted = 0; shifted < 2; ++shifted) {
+			auto poly = basePolygon;
+			for (auto& point : poly)
+				point += shifted * Eigen::Vector2d(5., 3.);
+			for (int k = 2; k <= 4; ++k) {
+				const int nk = mnl::PSpace2D::SpaceDim(k), nk1 = mnl::PSpace2D::SpaceDim(k - 1);
+				const std::string label = name + (shifted ? " shifted" : "") + " k=" + std::to_string(k);
+				SECTION("SV2D " + label) {
+					const ves::SV2D VE(poly, k);
+					const Eigen::MatrixXd D = VE.D();
+					REQUIRE(VE.PiS().cols() == D.rows());
+					REQUIRE(VE.Pi0Dx().cols() == D.rows());
+					REQUIRE_THAT((VE.PiS() * D - Eigen::MatrixXd::Identity(nk, nk)).norm(), Catch::Matchers::WithinAbs(0.0, tol));
+					REQUIRE_THAT((VE.Pi0Dx() * D - DxD(k, VE.InverseDiameter()).transpose()).norm(), Catch::Matchers::WithinAbs(0.0, tol));
+					REQUIRE_THAT((VE.Pi0Dy() * D - DyD(k, VE.InverseDiameter()).transpose()).norm(), Catch::Matchers::WithinAbs(0.0, tol));
+				}
+				SECTION("SE2V2D " + label) {
+					const ves::SE2V2D VE(poly, k);
+					const Eigen::MatrixXd D = VE.D().leftCols(nk);
+					REQUIRE(VE.Pi0Dx().cols() == D.rows());
+					Eigen::MatrixXd refX = Eigen::MatrixXd::Zero(VE.Pi0Dx().rows(), nk), refY = refX;
+					refX.topRows(nk1) = DxD(k, VE.InverseDiameter()).transpose();
+					refY.topRows(nk1) = DyD(k, VE.InverseDiameter()).transpose();
+					REQUIRE_THAT((VE.Pi0Dx() * D - refX).norm(), Catch::Matchers::WithinAbs(0.0, 1e-5));
+					REQUIRE_THAT((VE.Pi0Dy() * D - refY).norm(), Catch::Matchers::WithinAbs(0.0, 1e-5));
+				}
+			}
+		}
+	}
+}
+
 struct Mesh {
 	std::vector<ves::V3D_Face> Faces;
 	std::vector<ves::V3D> Polyhedra;

@@ -20,14 +20,11 @@ namespace ves {
         m_GradOrder = (gradOrder > -1 ? gradOrder : StabFreeGradOrder());
         
         // Inner Order
-        const int concavityOrder = CheckConcavity();
-        m_InnerOrder = std::max(-1, m_GradOrder - 1 - (int)ptp::Polygon2D::UniqueSides(m_Polygon).size() + concavityOrder);
+        m_ConcavityOrder = CheckConcavity();
+        m_InnerOrder = std::max(-1, m_GradOrder - 1 - (int)ptp::Polygon2D::UniqueSides(m_Polygon).size() + m_ConcavityOrder);
         
         // Integrals
-        const int maxOrder = std::max(maxMonomialOrder,                                             // Override
-                             std::max(2 * m_GradOrder,                                              // G0D 
-                             (m_InnerOrder > -1 ? 0 : m_InnerOrder + concavityOrder) + m_Order));
-        m_SMIntegrals = ScaledMonomialIntegrals(maxOrder);
+        m_SMIntegrals = ScaledMonomialIntegrals(std::max(maxMonomialOrder, RequiredMonomialOrder()));
         
         Init();
     }
@@ -44,6 +41,9 @@ namespace ves {
             if (!PiS_OK) {
                 // Singularity in Serendipity projection required additional internal degrees of freedom
                 ++m_InnerOrder;
+                // which may need integrals of higher order
+                if (m_SMIntegrals.size() < (size_t)mnl::PSpace2D::SpaceDim(RequiredMonomialOrder()))
+                    m_SMIntegrals = ScaledMonomialIntegrals(RequiredMonomialOrder());
             }
             else
                 m_PiS = qr.solve(DT);
@@ -200,7 +200,8 @@ namespace ves {
         const int nkD = mnl::PSpace2D::SpaceDim(m_GradOrder);
         const int nv = (int) m_Polygon.size();
         const int nInner = mnl::PSpace2D::SpaceDim(m_InnerOrder);
-        const int nDof = m_Order * nv + nInner; // Concavity?
+        // Concave polygons have a second set of internal DOFs (see D_Impl). It only contributes through the Serendipity projector.
+        const int nDof = m_Order * nv + (m_ConcavityFunction.empty() ? nInner : 2 * nInner);
         Eigen::MatrixXd B0Dx = Eigen::MatrixXd::Zero(nkD, nDof);
         Eigen::MatrixXd B0Dy = Eigen::MatrixXd::Zero(nkD, nDof);
 
@@ -267,7 +268,7 @@ namespace ves {
             return { B0Dx, B0Dy };
 
         // Contribution of internal DOFs (if existing)
-        for (int beta = 0; beta < nInner; ++beta) {
+        for (int beta = 0; beta < std::min(nInner, mnl::PSpace2D::SpaceDim(m_GradOrder - 1)); ++beta) {
             const int IdX = mnl::PSpace2D::AD(beta, 0),
                       IdY = mnl::PSpace2D::AD(beta, 1);
 
@@ -289,6 +290,15 @@ namespace ves {
         const Eigen::MatrixXd DT = D.transpose();
         return (DT * D).ldlt().solve(DT);
     }
+    int SE2V2D::RequiredMonomialOrder() const
+    {
+        // G0D
+        const int projectorOrder = 2 * m_GradOrder;
+        if (m_InnerOrder < 0)
+            return projectorOrder;
+        // Internal DOFs in D
+        return std::max(projectorOrder, m_GradOrder - 1 + m_InnerOrder + m_ConcavityOrder);
+    }
     int SE2V2D::CheckConcavity()
     {
         auto RESides = ptp::Polygon2D::UniqueReentrantSides(m_Polygon);
@@ -301,8 +311,13 @@ namespace ves {
         for (const auto& v : RESides) {
             mnl::pnl2D s;
             s.Terms.reserve(3);
-            for (int i = 0; i < 3; ++i)
-                s.Terms[i] = v[i];
+            // The sides are given in global coordinates, a + b*x + c*y = 0, but the monomials are functions of the scaled ones.
+            // Using a unit normal and dividing by the diameter keeps the result independent of position and size.
+            const Eigen::Vector2d normal(v[1], v[2]);
+            const double invNorm = 1. / normal.norm();
+            s.Terms[0] = (v[0] + normal.dot(m_Centroid)) * invNorm * m_InvDiameter;
+            s.Terms[1] = v[1] * invNorm;
+            s.Terms[2] = v[2] * invNorm;
             f *= s;
         }
         for (const auto& [key, val] : f.Terms)
