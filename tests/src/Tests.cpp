@@ -244,6 +244,19 @@ const Eigen::MatrixXd DyD(const int order, const double invDiameter){
 	return DyD * invDiameter;
 }
 
+TEST_CASE("SE2V2D First Order Derivatives") {
+	for (int nv = 3; nv <= 10; ++nv) {
+		SECTION(std::to_string(nv) + "-gon") {
+			const ves::SE2V2D VE(regularPolygon(nv), 1);
+			const Eigen::MatrixXd D = VE.D().leftCols(3);
+			Eigen::MatrixXd refX = Eigen::MatrixXd::Zero(VE.Pi0Dx().rows(), 3), refY = refX;
+			refX(0, 1) = refY(0, 2) = VE.InverseDiameter();
+			REQUIRE_THAT((VE.Pi0Dx() * D - refX).norm(), Catch::Matchers::WithinAbs(0.0, tol));
+			REQUIRE_THAT((VE.Pi0Dy() * D - refY).norm(), Catch::Matchers::WithinAbs(0.0, tol));
+		}
+	}
+}
+
 TEST_CASE("2D Polynomial Endomorphism") {
 	std::stringstream ss;
 	const int maxNumberSides = 10;

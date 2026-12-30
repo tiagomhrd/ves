@@ -241,11 +241,8 @@ namespace ves {
             }
         }
         
-        // First order case has only vertex contributions to the boundary term
-        if (m_Order == 1)
-            return {B0Dx, B0Dy};
-
         // Interior term (Laplacian)
+        // This also exists for first order elements, because the derivatives are projected to order m_GradOrder > 0.
 
         // Contribution of the Serendipity projection
         for (int beta = nInner, nLaplacianSpace = mnl::PSpace2D::SpaceDim(m_GradOrder - 1); beta < nLaplacianSpace; ++beta) { // Works better this way
