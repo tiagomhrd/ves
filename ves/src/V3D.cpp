@@ -472,7 +472,7 @@ namespace ves {
         code /= key;
         const int start = code % key;
         code /= key;
-        const int innerPos = code % key;
+        const int innerPos = code; // Can be larger than key, e.g., a tetrahedron of order 6
         
         const auto nats = EdgeNodePositions(m_Order);
         const double& xi = nats[innerPos];

@@ -452,6 +452,16 @@ const Mesh SoloCube(const int order = 1, const Eigen::Vector3d& translation = Ei
 	return m;
 }
 
+TEST_CASE("3D Edge Nodes") {
+	// From order 6, a tetrahedron has more nodes inside an edge than vertices
+	const Mesh m = SoloTetrahedron(6);
+	const Eigen::MatrixXd D = m.Polyhedra[0].D();
+	const int nNodes = 4 + 6 * 5;
+	for (int i = 0; i < nNodes; ++i)
+		for (int j = 0; j < i; ++j) // Columns 1 to 3 are the scaled coordinates of the nodes
+			REQUIRE((D.block(i, 1, 1, 3) - D.block(j, 1, 1, 3)).norm() > tol);
+}
+
 const Mesh SoloDodecahedron(const int order = 1, const Eigen::Vector3d& translation = Eigen::Vector3d::Zero(), const Eigen::Matrix3d& rotation = Eigen::Matrix3d::Identity()){
 	Mesh m;
 	std::vector<Eigen::Vector3d> Points;
