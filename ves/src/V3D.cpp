@@ -232,7 +232,7 @@ namespace ves {
         const Eigen::MatrixXd GGrad = GGrad_Impl();
         const Eigen::MatrixXd BGrad = BGrad_Impl();
         
-        return GGrad.fullPivLu().solve(BGrad);
+        return GGrad.partialPivLu().solve(BGrad);
     }
 
     const Eigen::MatrixXd V3D::ComputePi0() const
@@ -240,7 +240,7 @@ namespace ves {
         const Eigen::MatrixXd G0 = G0_Impl();
         const Eigen::MatrixXd B0 = B0_Impl();
         
-        return G0.fullPivLu().solve(B0);
+        return G0.partialPivLu().solve(B0);
     }
 
     const Eigen::MatrixXd V3D::D_Impl() const
