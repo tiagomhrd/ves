@@ -43,6 +43,7 @@ namespace ves {
         const std::array<Eigen::MatrixXd, 2> B0D_Impl() const;
 
         int CheckConcavity();
+        int RequiredMonomialOrder() const; // Highest order of the monomials integrated by the method matrices
 
     protected:
         int m_Order;
@@ -56,6 +57,7 @@ namespace ves {
 
         // Polynomial resulting from the product of the unique boundary support lines that define the concavities
         std::unordered_map<int, double> m_ConcavityFunction;
+        int m_ConcavityOrder; // Order of the polynomial above (number of unique reentrant sides)
 
         // Projector storage
         Eigen::MatrixXd m_Pi0Dx, m_Pi0Dy, m_PiS;
